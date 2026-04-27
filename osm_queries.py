@@ -29,7 +29,6 @@ async def search_city(query: str, limit: int = 10) -> List[Dict[str, Any]]:
             "addressdetails": "1",
             "accept-language": "fr",
             "limit": str(limit),
-            "featuretype": "city,town,village,municipality",
         }
         headers = {"User-Agent": "TelegramCommerceBot/1.0"}
 
@@ -40,12 +39,16 @@ async def search_city(query: str, limit: int = 10) -> List[Dict[str, Any]]:
 
             results = []
             for item in data:
-                # Garder uniquement les entités géographiques pertinentes
-                if item.get("type") not in ["city", "town", "village", "municipality"]:
-                    continue
-
                 address = item.get("address", {})
                 postcode = address.get("postcode", "")
+
+                # Récupérer le bbox (format: [lat_min, lat_max, lon_min, lon_max])
+                bbox = item.get("boundingbox", [])
+                if bbox:
+                    # Convertir pour Overpass: [south, west, north, east]
+                    bbox_overpass = f"{bbox[0]},{bbox[2]},{bbox[1]},{bbox[3]}"
+                else:
+                    bbox_overpass = None
 
                 result = {
                     "name": item.get("name", ""),
@@ -55,6 +58,7 @@ async def search_city(query: str, limit: int = 10) -> List[Dict[str, Any]]:
                     "postcode": postcode,
                     "importance": float(item.get("importance", 0)),
                     "address_type": item.get("type", ""),
+                    "bbox": bbox_overpass,
                 }
                 results.append(result)
 

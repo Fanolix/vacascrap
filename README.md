@@ -16,11 +16,18 @@ Un bot Telegram qui permet de trouver des commerces (boulangerie, restaurants, c
    - 💊 **Santé** : Pharmacie, Médecin, Dentiste
    - 🍽️ **Restauration** : Restaurant, Café, Bar
 
-3. **Résultats** : affichage de tous les commerces du type choisi avec :
-   - 📍 Adresse
-   - ☎️ Téléphone (si disponible)
-   - 🌐 Site web (si disponible)
-   - Lien vers OpenStreetMap
+3. **Résultats avec pagination et filtres** :
+   - Affichage de **10 résultats par page**
+   - **Navigation** : boutons "Précédent"/"Suivant" pour tourner les pages
+   - **Filtres** :
+     - 📞 Afficher seulement ceux avec téléphone
+     - 🌐 Afficher seulement ceux avec site web
+   - Chaque résultat affiche :
+     - Nom
+     - Adresse (si disponible)
+     - Téléphone (si disponible)
+     - Site web (si disponible)
+     - Lien vers OpenStreetMap
 
 ## Prérequis
 
@@ -93,9 +100,10 @@ Les commerces sont trouvés via leurs tags OpenStreetMap :
 
 ## Notes et limitations
 
-- Les résultats sont limités à 30 éléments par type de commerce
-- Rayon de recherche : ~5km autour de la ville
-- Les informations de contact dépendent de la complétude des données OSM (peuvent être absentes)
+- La recherche est limitée aux frontières exactes de la ville (bbox de Nominatim)
+- Les résultats sont affichés par **10 par page** avec navigation
+- Les informations de contact (téléphone, site web) dépendent de la complétude des données OSM
+- Les filtres "📞 Avec tél" et "🌐 Avec web" affichent seulement les résultats avec ces informations
 - Respectez la [politique d'usage des APIs](https://wiki.openstreetmap.org/wiki/Overpass_API/Overpass_API_policy) (pas de requêtes trop fréquentes)
 
 ## Dépannage

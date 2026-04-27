@@ -70,7 +70,10 @@ if not TOKEN:
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """Démarre la conversation et demande le nom d'une ville."""
+    """Démarre ou redémarre la conversation et demande le nom d'une ville."""
+    # Réinitialiser complètement les données de l'utilisateur
+    context.user_data.clear()
+
     await update.message.reply_text(
         "🏙️ Bienvenue! Quel est le nom de la ville où vous cherchez des commerces?"
     )
@@ -192,6 +195,72 @@ async def _show_commerce_types(
     return WAITING_FOR_TYPE
 
 
+async def _show_results_page(update_or_query, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Affiche une page de résultats avec pagination."""
+    is_query = hasattr(update_or_query, "edit_message_text")
+
+    businesses = context.user_data.get("current_results", [])
+    page = context.user_data.get("current_page", 0)
+    per_page = context.user_data.get("results_per_page", 10)
+    commerce_type = context.user_data.get("current_commerce_type", "")
+    city_name = context.user_data.get("city_name", "")
+
+    if not businesses:
+        msg = "❌ Aucun résultat."
+        if is_query:
+            await update_or_query.edit_message_text(msg)
+        else:
+            await update_or_query.message.reply_text(msg)
+        return WAITING_FOR_TYPE
+
+    # Pagination
+    start = page * per_page
+    end = start + per_page
+    page_results = businesses[start:end]
+
+    # Construire le message
+    total_pages = (len(businesses) + per_page - 1) // per_page
+    header = f"🔍 {commerce_type} à {city_name}\n"
+    header += f"Page {page + 1}/{total_pages} ({len(businesses)} résultats total)\n\n"
+
+    results_text = "\n".join(osm_queries.format_business(b) for b in page_results)
+
+    # Boutons de pagination
+    keyboard = []
+    pagination_row = []
+    if page > 0:
+        pagination_row.append(InlineKeyboardButton("⬅️ Précédent", callback_data="page_prev"))
+    if page < total_pages - 1:
+        pagination_row.append(InlineKeyboardButton("Suivant ➡️", callback_data="page_next"))
+    if pagination_row:
+        keyboard.append(pagination_row)
+
+    # Boutons de filtre et navigation (avec indicateur visuel si actif)
+    active_filters = context.user_data.get("active_filters", set())
+    phone_label = "☑️ Avec tél" if "phone" in active_filters else "📞 Avec tél"
+    web_label = "☑️ Avec web" if "web" in active_filters else "🌐 Avec web"
+
+    keyboard.append([
+        InlineKeyboardButton(phone_label, callback_data="filter_phone"),
+        InlineKeyboardButton(web_label, callback_data="filter_web"),
+    ])
+    keyboard.append([InlineKeyboardButton("🔄 Changer de ville", callback_data="new_city")])
+    keyboard.append([InlineKeyboardButton("🔙 Autre type", callback_data="back")])
+
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    message_text = header + results_text
+
+    try:
+        if is_query:
+            await update_or_query.edit_message_text(message_text, reply_markup=reply_markup)
+        else:
+            await update_or_query.message.reply_text(message_text, reply_markup=reply_markup)
+    except Exception as e:
+        logger.error(f"Erreur lors de l'affichage: {e}")
+
+    return WAITING_FOR_TYPE
+
+
 async def handle_type_choice(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """Gère le choix d'un type de commerce."""
     query = update.callback_query
@@ -208,17 +277,17 @@ async def handle_type_choice(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await query.answer("❌ Erreur: ville non sélectionnée", show_alert=True)
         return WAITING_FOR_CITY
 
-    # Construire le bbox pour Overpass
-    lat, lon = city_data["lat"], city_data["lon"]
-    # Bbox de 5km autour de la ville (approximatif)
-    offset = 0.045  # ~5km
-    bbox = f"{lat - offset},{lon - offset},{lat + offset},{lon + offset}"
+    # Utiliser le bbox exact de la ville
+    bbox = city_data.get("bbox")
+    if not bbox:
+        await query.answer("❌ Erreur: bbox non disponible", show_alert=True)
+        return WAITING_FOR_TYPE
 
     # Chercher les commerces
     await query.edit_message_text(f"🔍 Recherche de {commerce_name}...")
 
     tags = COMMERCE_INDEX[commerce_name]
-    businesses = await osm_queries.search_businesses(bbox, tags, limit=30)
+    businesses = await osm_queries.search_businesses(bbox, tags, limit=100)
 
     if not businesses:
         keyboard = [[InlineKeyboardButton("🔄 Autre type", callback_data="back")]]
@@ -229,32 +298,80 @@ async def handle_type_choice(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         return WAITING_FOR_TYPE
 
-    # Afficher les résultats (limiter à 20 pour ne pas surcharger)
-    header = f"🔍 {commerce_name} à {context.user_data['city_name']} ({len(businesses)} résultats):\n\n"
-    results_text = "\n".join(
-        osm_queries.format_business(b) for b in businesses[:20]
-    )
+    # Stocker les résultats complets (non filtrés) et afficher la première page
+    context.user_data["all_results"] = businesses
+    context.user_data["current_results"] = businesses
+    context.user_data["current_commerce_type"] = commerce_name
+    context.user_data["current_page"] = 0
+    context.user_data["results_per_page"] = 10
+    context.user_data["active_filters"] = set()  # Garder track des filtres appliqués
 
-    keyboard = [
-        [InlineKeyboardButton("🔄 Autre type", callback_data="back")],
-        [InlineKeyboardButton("🔄 Changer de ville", callback_data="new_city")],
-    ]
-    reply_markup = InlineKeyboardMarkup(keyboard)
+    return await _show_results_page(query, context)
 
-    # Si le texte est trop long (limite Telegram ~4096 chars), découper
-    full_text = header + results_text
-    if len(full_text) > 4000:
-        # Envoyer d'abord les X premiers résultats
-        partial_text = header + "\n".join(
-            osm_queries.format_business(b) for b in businesses[:10]
-        )
-        await query.edit_message_text(partial_text, reply_markup=reply_markup)
-        # Puis envoyer les autres via des messages suivants
-        await query.message.reply_text(
-            "\n".join(osm_queries.format_business(b) for b in businesses[10:20])
-        )
-    else:
-        await query.edit_message_text(full_text, reply_markup=reply_markup)
+
+def _apply_filters(all_results: list, active_filters: set) -> list:
+    """Applique tous les filtres actifs aux résultats."""
+    results = all_results
+    for filter_name in active_filters:
+        if filter_name == "phone":
+            results = [b for b in results if b.get("phone")]
+        elif filter_name == "web":
+            results = [b for b in results if b.get("website")]
+    return results
+
+
+async def handle_pagination_and_filters(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Gère la pagination et les filtres (toggles)."""
+    query = update.callback_query
+    await query.answer()
+
+    callback_data = query.data
+
+    if callback_data == "page_prev":
+        page = context.user_data.get("current_page", 0)
+        if page > 0:
+            context.user_data["current_page"] = page - 1
+        return await _show_results_page(query, context)
+
+    elif callback_data == "page_next":
+        page = context.user_data.get("current_page", 0)
+        businesses = context.user_data.get("current_results", [])
+        per_page = context.user_data.get("results_per_page", 10)
+        total_pages = (len(businesses) + per_page - 1) // per_page
+        if page < total_pages - 1:
+            context.user_data["current_page"] = page + 1
+        return await _show_results_page(query, context)
+
+    elif callback_data in ["filter_phone", "filter_web"]:
+        # Toggle les filtres
+        all_results = context.user_data.get("all_results", [])
+        active_filters = context.user_data.get("active_filters", set())
+
+        filter_name = "phone" if callback_data == "filter_phone" else "web"
+
+        # Toggle: ajouter ou enlever le filtre
+        if filter_name in active_filters:
+            active_filters.discard(filter_name)
+            action = "désactivé"
+        else:
+            active_filters.add(filter_name)
+            action = "activé"
+
+        # Appliquer tous les filtres actifs
+        filtered_results = _apply_filters(all_results, active_filters)
+
+        if not filtered_results and active_filters:
+            await query.answer(f"❌ Aucun résultat avec ce filtre", show_alert=True)
+            # Remettre le filtre à l'état précédent
+            active_filters.discard(filter_name)
+            filtered_results = _apply_filters(all_results, active_filters)
+        else:
+            await query.answer(f"✅ Filtre {action}")
+
+        context.user_data["current_results"] = filtered_results
+        context.user_data["active_filters"] = active_filters
+        context.user_data["current_page"] = 0
+        return await _show_results_page(query, context)
 
     return WAITING_FOR_TYPE
 
@@ -299,10 +416,12 @@ def main() -> None:
             ],
             WAITING_FOR_TYPE: [
                 CallbackQueryHandler(handle_type_choice, pattern=r"^type_"),
+                CallbackQueryHandler(handle_pagination_and_filters, pattern=r"^(page_|filter_)"),
                 CallbackQueryHandler(handle_back, pattern=r"^(new_city|back)$"),
             ],
         },
         fallbacks=[
+            CommandHandler("start", start),
             CommandHandler("cancel", cancel),
         ],
     )
